@@ -7,6 +7,11 @@ export const ELO_STEP = 50
 
 export type BookStrictness = 'strict' | 'weighted' | 'deviation'
 
+export type OpponentStyle = 'exact' | 'sidelines'
+export const STYLE_LABELS: Record<OpponentStyle, { label: string; hint: string }> = {
+  exact: { label: 'Exact Line', hint: 'Bot strictly follows the studied line.' },
+  sidelines: { label: 'Common Sidelines', hint: 'Bot plays realistic variations so you learn responses.' },
+}
 export const STRICTNESS_LABELS: Record<BookStrictness, { label: string; hint: string }> = {
   strict: { label: 'Strict Mainline', hint: 'Bot follows the mainline only; deviates only when you do.' },
   weighted: { label: 'Weighted Sidelines', hint: 'Bot samples sidelines by database weight.' },

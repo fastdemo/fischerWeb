@@ -1,6 +1,7 @@
 import type { Dag } from '../lib/dag'
 import { applyUci, positionKey } from '../lib/chess'
-import { pickEngineMove, thinkDelayMs, type BookStrictness } from '../lib/eloOpener'
+import { pickEngineMove, thinkDelayMs } from '../lib/eloOpener'
+import { Chess } from 'chess.js'
 import type { OpponentAdapter, OpponentConfig } from './adapter'
 
 export interface BookPickResult {
@@ -20,7 +21,6 @@ export interface BookPickResult {
 export class OpeningBookEngineAdapter implements OpponentAdapter {
   private config: OpponentConfig | null = null
   private bookPly = 0
-  private deviateAfterPly: number | null = null
 
   private dagFn: () => Dag
   private overlayFn?: () => Map<string, Map<string, { uci: string; san: string; to: string }>>
@@ -33,7 +33,7 @@ export class OpeningBookEngineAdapter implements OpponentAdapter {
   onGameReset(config: OpponentConfig): void {
     this.config = config
     this.bookPly = 0
-    this.deviateAfterPly = config.strictness === 'deviation' ? 6 + Math.floor(Math.random() * 5) : null
+    void config
   }
 
   onUserMove(): void {
@@ -44,7 +44,33 @@ export class OpeningBookEngineAdapter implements OpponentAdapter {
     this.config = null
   }
 
-  private bookMove(fen: string, strictness: BookStrictness): string | null {
+  private exactMove(fen: string): string | null {
+    const cfg = this.config
+    if (!cfg || !cfg.lineSans) return null
+    // Replay the exact line from the start position and find the next move.
+    const chess = new Chess()
+    const moves = cfg.lineSans
+    let prefix = 0
+    try {
+      for (let i = 0; i < moves.length; i++) {
+        const before = chess.fen()
+        if (positionKey(before) === positionKey(fen)) {
+          const m = moves[i]
+          const c2 = new Chess(before)
+          const mv = c2.move(m)
+          return `${mv.from}${mv.to}${mv.promotion ?? ''}`
+        }
+        chess.move(moves[i])
+        prefix++
+      }
+    } catch {
+      return null
+    }
+    void prefix
+    return null
+  }
+
+  private bookMove(fen: string): string | null {
     const cfg = this.config
     if (!cfg) return null
     const key = positionKey(fen)
@@ -53,14 +79,12 @@ export class OpeningBookEngineAdapter implements OpponentAdapter {
     const ov = this.overlayFn?.().get(key)
     if (ov && ov.size > 0) {
       const edges = [...ov.values()]
-      if (strictness === 'strict') return edges[0].uci
       return edges[Math.floor(Math.random() * edges.length)].uci
     }
 
     const node = this.dagFn().nodeForFen(fen)
     if (!node || Object.keys(node.edges).length === 0) return null
     const edges = Object.values(node.edges)
-    // Prefer edges belonging to the selected opening when one is set.
     let pool = edges
     if (cfg.openingEco) {
       const filtered = edges.filter((e) => {
@@ -69,11 +93,7 @@ export class OpeningBookEngineAdapter implements OpponentAdapter {
       })
       if (filtered.length > 0) pool = filtered
     }
-    if (strictness === 'strict') {
-      pool.sort(() => Math.random() - 0.5)
-      return pool[0].uci
-    }
-    // Weighted: prefer high-weight next nodes.
+    // Weighted sampling by DAG weight (realistic sidelines).
     const weights = pool.map((e) => {
       const next = this.dagFn().nodes.get(e.to)
       return Math.max(1, next?.weight ?? 1)
@@ -88,9 +108,8 @@ export class OpeningBookEngineAdapter implements OpponentAdapter {
   }
 
   async requestOpponentMove(fen: string): Promise<string | null> {
-    const cfg = this.config ?? { userColor: 'w', elo: 1500, strictness: 'strict' as BookStrictness }
-    const beyondDeviation = this.deviateAfterPly !== null && this.bookPly >= this.deviateAfterPly
-    const bookUci = beyondDeviation ? null : this.bookMove(fen, cfg.strictness)
+    const cfg = this.config ?? { userColor: 'w' as const, elo: 1500, style: 'exact' as const }
+    const bookUci = cfg.style === 'exact' ? this.exactMove(fen) ?? this.bookMove(fen) : this.bookMove(fen)
 
     const delay = thinkDelayMs(cfg.elo, bookUci !== null)
     if (delay > 0) await new Promise((r) => setTimeout(r, delay))

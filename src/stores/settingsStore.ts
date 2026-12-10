@@ -42,7 +42,7 @@ export const useSettingsStore = create<SettingsState>()(
       soundCheck: true,
       soundCastle: true,
       soundError: true,
-      evalBarVisible: true,
+      evalBarVisible: false,
       arrowColor: 'accent',
       showCoordinates: true,
       premovesEnabled: true,

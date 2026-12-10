@@ -4,6 +4,9 @@ import { useSettingsStore, type AnimationSpeed } from '../stores/settingsStore'
 interface SettingsDrawerProps {
   open: boolean
   onClose(): void
+  onImportPgn(): void
+  onExportPgn(): void
+  pgnNotice?: string | null
 }
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -47,7 +50,7 @@ function Seg<T extends string>({ value, options, onChange }: { value: T; options
   )
 }
 
-export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
+export default function SettingsDrawer({ open, onClose, onImportPgn, onExportPgn, pgnNotice }: SettingsDrawerProps) {
   const s = useSettingsStore()
   if (!open) return null
 
@@ -134,6 +137,17 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps) {
             <Toggle on={s[kind]} onClick={() => s.toggleSound(kind)} label={label} />
           </Row>
         ))}
+
+        <h3 className="mt-5 text-xs font-medium uppercase tracking-wider text-ink-faint">Games</h3>
+        <Row label="PGN">
+          <button type="button" onClick={onImportPgn} className="rounded-md border border-line px-2.5 py-1 text-xs text-ink-dim hover:text-ink">
+            Import
+          </button>
+          <button type="button" onClick={onExportPgn} className="rounded-md border border-line px-2.5 py-1 text-xs text-ink-dim hover:text-ink">
+            Export
+          </button>
+        </Row>
+        {pgnNotice && <p className="border-b border-line/60 py-2 text-xs text-ink-dim">{pgnNotice}</p>}
 
         <h3 className="mt-5 text-xs font-medium uppercase tracking-wider text-ink-faint">Analysis</h3>
         <Row label="Eval bar">

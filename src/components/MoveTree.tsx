@@ -33,7 +33,7 @@ export default function MoveTree({ history, viewPly, onSelect }: MoveTreeProps) 
   const cell = (rec: PlyRecord | undefined, ply: number) => {
     if (!rec) return <span className="flex-1" />
     const active = ply === viewPly
-    const meta = rec.classification ? CLASS_META[rec.classification] : null
+    const meta = rec.classification && (rec.classification === 'Mistake' || rec.classification === 'Blunder') ? CLASS_META[rec.classification] : null
     return (
       <button
         type="button"

@@ -11,7 +11,7 @@ interface AppUiState {
 }
 
 export const useAppStore = create<AppUiState>()((set) => ({
-  mode: 'explore',
+  mode: 'study',
   settingsOpen: false,
   paletteOpen: false,
   setMode: (mode) => set({ mode }),

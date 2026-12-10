@@ -1,19 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { searchOpenings, type OpeningEntry } from '../lib/dag'
+import { searchFamilies, type FamilyChapter, type OpeningFamily } from '../lib/dag'
 
 interface SearchPaletteProps {
   open: boolean
-  entries: OpeningEntry[]
+  families: OpeningFamily[]
+  entries?: unknown
   onClose(): void
-  onPick(entry: OpeningEntry): void
+  onPick(family: OpeningFamily, chapter: FamilyChapter): void
 }
 
-export default function SearchPalette({ open, entries, onClose, onPick }: SearchPaletteProps) {
+export default function SearchPalette({ open, families, onClose, onPick }: SearchPaletteProps) {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const results = useMemo(() => (query.trim() ? searchOpenings(entries, query, 12) : entries.slice(0, 12)), [entries, query])
+  const results = useMemo(() => (query.trim() ? searchFamilies(families, query, 12) : families.slice(0, 12).map((f) => ({ family: f, chapter: f.chapters[0], score: 0 }))), [families, query])
 
   useEffect(() => {
     if (open) {
@@ -27,8 +28,9 @@ export default function SearchPalette({ open, entries, onClose, onPick }: Search
 
   if (!open) return null
 
-  const pick = (e: OpeningEntry) => {
-    onPick(e)
+  const pick = (family: OpeningFamily, chapter?: FamilyChapter) => {
+    const ch = chapter ?? family.chapters[0]
+    if (ch) onPick(family, ch)
     onClose()
   }
 
@@ -49,7 +51,7 @@ export default function SearchPalette({ open, entries, onClose, onPick }: Search
               setActive((a) => Math.max(a - 1, 0))
             } else if (e.key === 'Enter') {
               const r = results[active]
-              if (r) pick(r)
+              if (r) pick(r.family, r.chapter)
             } else if (e.key === 'Escape') {
               onClose()
             }
@@ -61,18 +63,18 @@ export default function SearchPalette({ open, entries, onClose, onPick }: Search
         <ul className="fischer-scroll max-h-80 overflow-y-auto py-1" role="listbox">
           {results.length === 0 && <li className="px-4 py-3 text-sm text-ink-dim">No openings match “{query}”.</li>}
           {results.map((r, i) => (
-            <li key={`${r.eco}-${r.name}`}>
+            <li key={`${r.family.name}-${r.chapter?.eco ?? ''}`}>
               <button
                 type="button"
                 role="option"
                 aria-selected={i === active}
                 onMouseEnter={() => setActive(i)}
-                onClick={() => pick(r)}
+                onClick={() => pick(r.family, r.chapter)}
                 className={`flex w-full items-center gap-3 px-4 py-2 text-left ${i === active ? 'bg-accent/15' : ''}`}
               >
-                <span className="w-10 shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-center font-mono text-[11px] text-ink-dim">{r.eco}</span>
-                <span className="truncate text-sm text-ink">{r.name}</span>
-                <span className="ml-auto shrink-0 truncate font-mono text-[11px] text-ink-faint">{r.pgn}</span>
+                <span className="w-10 shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-center font-mono text-[11px] text-ink-dim">{r.chapter?.eco ?? r.family.ecoMin}</span>
+                <span className="truncate text-sm text-ink">{r.family.name}</span>
+                {r.chapter && <span className="shrink-0 text-[12px] text-ink-dim">{r.chapter.label}</span>}
               </button>
             </li>
           ))}

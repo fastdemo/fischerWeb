@@ -1,49 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
+import { lazy, Suspense } from 'react'
 import Board from './components/Board'
 import EvalBar from './components/EvalBar'
 import MoveTree from './components/MoveTree'
 import SettingsDrawer from './components/SettingsDrawer'
 import SearchPalette from './components/SearchPalette'
 import PromotionPicker from './components/PromotionPicker'
-import { lazy, Suspense } from 'react'
-import type { SparringConfig } from './views/SparringView'
-
-const ExploreView = lazy(() => import('./views/ExploreView'))
-const LessonsView = lazy(() => import('./views/LessonsView'))
-const SparringView = lazy(() => import('./views/SparringView'))
+import type { StudySelection } from './views/StudyView'
+import type { OpponentStyle } from './lib/eloOpener'
 import { createGameStore, type AppMode, type PlyRecord } from './game/controller'
 import { OpeningBookEngineAdapter } from './game/bookEngineAdapter'
-import { getDag, loadDag, dagStats } from './lib/openingsData'
-import type { OpeningEntry } from './lib/dag'
+import { getDag, loadDag } from './lib/openingsData'
+import type { FamilyChapter } from './lib/dag'
 import { START_FEN, applyUci, positionKey, replaySan, turnOf } from './lib/chess'
 import { engineManager } from './lib/engineManager'
-import { classifyMove, toWhitePerspective } from './lib/classify'
 import { useSettingsStore } from './stores/settingsStore'
 import { useProgressStore } from './stores/progressStore'
 import { useAppStore } from './stores/appStore'
 import { playSound, soundForMove } from './lib/sound'
 import { compileOverlay, downloadText, parsePgnText, toPgn, type RepertoireLine } from './lib/pgn'
-import { lessonNotesForLine } from './lib/notes'
+import { dueCards } from './lib/fsrs'
 import { Chess } from 'chess.js'
 import type { Move } from 'chess.js'
 
-type LessonPhase = 'learn' | 'practice' | 'done'
-
-interface LessonState {
-  entry: OpeningEntry
-  sans: string[]
-  moves: Move[]
-  stepIndex: number
-  phase: LessonPhase
-  mistakes: number
-  correct: number
-  startedAt: number
-}
+const StudyView = lazy(() => import('./views/StudyView'))
+const BotView = lazy(() => import('./views/BotView'))
 
 const REPERTOIRE_KEY = 'fischer-repertoire-v1'
-const GRADE_MAP = { again: 1, hard: 2, good: 3, easy: 4 } as const
 
 function loadRepertoire(): RepertoireLine[] {
   try {
@@ -52,6 +37,10 @@ function loadRepertoire(): RepertoireLine[] {
   } catch {
     return []
   }
+}
+
+function uciOf(m: Move): string {
+  return `${m.from}${m.to}${m.promotion ?? ''}`
 }
 
 export default function App() {
@@ -77,7 +66,7 @@ export default function App() {
   const paletteOpen = useAppStore((s) => s.paletteOpen)
   const setPaletteOpen = useAppStore((s) => s.setPaletteOpen)
 
-  const { history, viewPly, fen, lastMove, orientation, userToMove, opponentThinking, eval: evalState, hintArrows, hintSquares, statusLine, firstMistakePly, bookEndFen } =
+  const { history, viewPly, fen, lastMove, orientation, userToMove, opponentThinking, eval: evalState, hintArrows, hintSquares, statusLine } =
     useStore(store, useShallow((s) => ({
       history: s.history,
       viewPly: s.viewPly,
@@ -90,8 +79,6 @@ export default function App() {
       hintArrows: s.hintArrows,
       hintSquares: s.hintSquares,
       statusLine: s.statusLine,
-      firstMistakePly: s.firstMistakePly,
-      bookEndFen: s.bookEndFen,
     })))
 
   const evalVisible = useSettingsStore((s) => s.evalBarVisible)
@@ -104,18 +91,22 @@ export default function App() {
     error: s.soundError,
   })))
 
-  const [sparring, setSparring] = useState<SparringConfig>({ opening: null, userColor: 'w', elo: 1500, strictness: 'strict' })
-  const [lesson, setLesson] = useState<LessonState | null>(null)
+  const cards = useProgressStore((s) => s.cards)
+  const reviewDueCount = useMemo(() => dueCards(cards).length, [cards])
+
+  const [selection, setSelection] = useState<StudySelection | null>(null)
+  const [testMode, setTestMode] = useState(false)
+  const [hintStep, setHintStep] = useState(0)
+  const [botElo, setBotElo] = useState(1500)
+  const [botStyle, setBotStyle] = useState<OpponentStyle>('exact')
   const [promo, setPromo] = useState<{ from: string; to: string; resolve: (v: string | null) => void } | null>(null)
   const [repertoire, setRepertoire] = useState<RepertoireLine[]>(() => loadRepertoire())
   const [pgnNotice, setPgnNotice] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const evalTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const lessonStartedRef = useRef<number>(Date.now())
+  const studyStartedRef = useRef<number>(Date.now())
+  const studyMistakesRef = useRef(0)
 
-  const stats = dagState ? dagStats() : { nodes: 0, openings: 0 }
-
-  // Persist user repertoire.
   useEffect(() => {
     try {
       localStorage.setItem(REPERTOIRE_KEY, JSON.stringify(repertoire))
@@ -125,7 +116,6 @@ export default function App() {
   }, [repertoire])
   const overlay = useMemo(() => compileOverlay(repertoire), [repertoire])
 
-  // Adapter wiring (single OpeningBookEngineAdapter instance; replugged on config change).
   const adapterRef = useRef<OpeningBookEngineAdapter | null>(null)
   useEffect(() => {
     if (!dag) return
@@ -133,16 +123,17 @@ export default function App() {
     const adapter = adapterRef.current
     store.setState({ adapter })
     adapter.onGameReset({
-      userColor: sparring.userColor,
-      elo: sparring.elo,
-      strictness: sparring.strictness,
-      openingEco: sparring.opening?.eco,
-      openingName: sparring.opening?.name,
+      userColor: selection?.userColor ?? 'w',
+      elo: botElo,
+      style: botStyle,
+      openingEco: selection?.chapter.eco,
+      openingName: selection?.chapter.name,
+      lineSans: selection?.chapter.sans,
+      lineKey: selection?.chapter.key,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dag, overlay, sparring.userColor, sparring.elo, sparring.strictness, sparring.opening?.eco, sparring.opening?.name])
+  }, [dag, overlay, botElo, botStyle, selection?.userColor, selection?.chapter.eco, selection?.chapter.key])
 
-  // Initial position + engine warm-up.
   useEffect(() => {
     store.getState().reset({ orientation: 'w' })
     void engineManager.ensureReady().catch(() => {
@@ -155,8 +146,9 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Live eval (debounced) whenever the viewed position changes.
+  // Live eval (debounced) only when the eval bar is enabled — hidden board stays quiet.
   useEffect(() => {
+    if (!evalVisible) return
     if (evalTimer.current) clearTimeout(evalTimer.current)
     evalTimer.current = setTimeout(() => {
       void store.getState().evaluateCurrent(12)
@@ -165,35 +157,174 @@ export default function App() {
       if (evalTimer.current) clearTimeout(evalTimer.current)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fen, viewPly])
-
-  // Track last record for sound decisions (refs avoid stale closures).
-  const lastHistoryRef = useRef<PlyRecord[]>(history)
-  lastHistoryRef.current = history
+  }, [fen, viewPly, evalVisible])
 
   const playMoveSound = (move: Move) => {
     if (!soundPrefs.enabled) return
-    const kind = soundForMove({ captured: !!move.captured, castle: (move.isKingsideCastle() || move.isQueensideCastle()), check: false })
+    const kind = soundForMove({ captured: !!move.captured, castle: move.isKingsideCastle() || move.isQueensideCastle(), check: false })
     if (kind === 'move' && !soundPrefs.move) return
     if (kind === 'capture' && !soundPrefs.capture) return
     if (kind === 'castle' && !soundPrefs.castle) return
     playSound(kind)
   }
 
+  // ----- Study line (chapter) state -----
+  const chapterMoves = useMemo<Move[]>(() => {
+    if (!selection) return []
+    const replay = replaySan(START_FEN, selection.chapter.sans)
+    return replay ? replay.moves : []
+  }, [selection])
+
+  const expectedUciAtPly = (ply: number): string | null => {
+    const m = chapterMoves[ply]
+    return m ? uciOf(m) : null
+  }
+
+  const loadChapterAt = (sel: StudySelection, ply: number) => {
+    const replay = replaySan(START_FEN, sel.chapter.sans)
+    if (!replay) return
+    const clamped = Math.max(-1, Math.min(ply, replay.moves.length - 1))
+    const chess = new Chess(START_FEN)
+    for (let i = 0; i <= clamped; i++) chess.move(sel.chapter.sans[i])
+    store.setState({
+      history: replay.moves.map((m, i) => ({
+        fenBefore: replay.fens[i],
+        fenAfter: replay.fens[i + 1],
+        move: m,
+        uci: uciOf(m),
+        by: 'opponent' as const,
+      })),
+      fen: chess.fen(),
+      viewPly: clamped,
+      lastMove: clamped >= 0 ? [replay.moves[clamped].from, replay.moves[clamped].to] : null,
+      userToMove: false,
+      orientation: sel.userColor,
+    })
+    setHintStep(0)
+    applyWalkthroughHint(sel, clamped)
+  }
+
+  const applyWalkthroughHint = (sel: StudySelection, ply: number) => {
+    if (testMode) {
+      store.getState().setHintArrows([])
+      store.getState().setHintSquares([])
+      return
+    }
+    const replay = replaySan(START_FEN, sel.chapter.sans)
+    if (!replay) return
+    const m = replay.moves[ply]
+    if (!m) {
+      store.getState().setHintArrows([])
+      store.getState().setHintSquares([sel.chapter.sans[0] ? '' : ''].filter(Boolean))
+      return
+    }
+    store.getState().setHintArrows([uciOf(m)])
+    store.getState().setHintSquares([m.from, m.to])
+  }
+
+  const selectStudy = (sel: StudySelection) => {
+    setSelection(sel)
+    setTestMode(false)
+    setHintStep(0)
+    studyStartedRef.current = Date.now()
+    studyMistakesRef.current = 0
+    loadChapterAt(sel, -1)
+  }
+
+  const advanceHint = () => {
+    if (!selection) return
+    // Current step's move is chapterMoves[viewPly]; hint targets the NEXT user move.
+    // In walkthrough, the highlighted move is the one just played; hint reveals the next recommended move.
+    const nextPly = viewPly + 1
+    if (nextPly >= chapterMoves.length) return
+    const m = chapterMoves[nextPly]
+    if (hintStep === 0) {
+      setHintStep(1)
+      store.getState().setHintSquares([m.from])
+      store.getState().setHintArrows([])
+    } else if (hintStep === 1) {
+      setHintStep(2)
+      store.getState().setHintSquares([m.from, m.to])
+      store.getState().setHintArrows([uciOf(m)])
+    } else {
+      setHintStep(0)
+      applyWalkthroughHint(selection, viewPly)
+    }
+  }
+
+  const advanceHintBot = () => {
+    if (!selection) return
+    // Bot hint: engine best move for the current position (fast depth).
+    void (async () => {
+      try {
+        const res = await engineManager.evaluate(fen, 10)
+        const best = res.bestmove
+        if (!best) return
+        if (hintStep === 0) {
+          setHintStep(1)
+          store.getState().setHintSquares([best.slice(0, 2)])
+          store.getState().setHintArrows([])
+        } else if (hintStep === 1) {
+          setHintStep(2)
+          store.getState().setHintArrows([best])
+        } else {
+          setHintStep(0)
+          store.getState().setHintArrows([])
+          store.getState().setHintSquares([])
+        }
+      } catch {
+        /* engine unavailable — hint stays silent */
+      }
+    })()
+  }
+
   const handleBoardMove = async (uci: string): Promise<boolean> => {
     const s = store.getState()
-    if (mode === 'lessons' && lesson) return handleLessonMove(uci)
-    if (mode === 'explore') {
+    if (mode === 'study') {
+      if (testMode && s.viewPly === s.history.length - 1) {
+        // Validate against the next expected user move.
+        const expectedPly = s.history.length // next chapter ply to play
+        const expected = expectedUciAtPly(expectedPly)
+        if (!expected) return false
+        if (uci !== expected) {
+          studyMistakesRef.current += 1
+          playSound('illegal')
+          // Flash the correct arrow briefly (spec: hints hidden; this keeps motion honest).
+          s.setHintArrows([expected])
+          setTimeout(() => store.getState().setHintArrows([]), 900)
+          return false
+        }
+        const applied = applyUci(s.fen, uci)
+        if (!applied) return false
+        const rec: PlyRecord = { fenBefore: s.fen, fenAfter: applied.fen, move: applied.move, uci, by: 'user' }
+        const h = [...s.history, rec]
+        store.setState({ history: h, fen: applied.fen, viewPly: h.length - 1, lastMove: [applied.move.from, applied.move.to] })
+        playMoveSound(applied.move)
+        // Auto-play the opponent's chapter reply.
+        const replyPly = h.length
+        const replyUci = expectedUciAtPly(replyPly)
+        if (replyUci) {
+          const rep = applyUci(applied.fen, replyUci)
+          if (rep) {
+            const h2 = [...h, { fenBefore: applied.fen, fenAfter: rep.fen, move: rep.move, uci: replyUci, by: 'opponent' as const }]
+            store.setState({ history: h2, fen: rep.fen, viewPly: h2.length - 1, lastMove: [rep.move.from, rep.move.to] })
+            playMoveSound(rep.move)
+          }
+        }
+        setHintStep(0)
+        maybeFinishTestMode()
+        return true
+      }
+      // Walkthrough (non-test): free navigation; playing a move appends/truncates like before.
       const applied = applyUci(s.fen, uci)
       if (!applied) return false
-      // Truncate forward history when playing from a past ply.
       const base = s.viewPly === s.history.length - 1 ? s.history : s.history.slice(0, s.viewPly + 1)
       const rec: PlyRecord = {
         fenBefore: s.fen,
         fenAfter: applied.fen,
         move: applied.move,
         uci,
-        by: applied.move.color === s.orientation ? 'user' : 'opponent',
+        by: 'user',
       }
       store.setState({
         history: [...base, rec],
@@ -203,227 +334,120 @@ export default function App() {
         userToMove: true,
       })
       playMoveSound(applied.move)
-      s.setHintArrows([])
+      setHintStep(0)
       return true
     }
-    // Sparring: user move + opponent reply via controller.
+    // Bot practice.
     const before = s.fen
     const ok = await s.playUserUci(uci)
     if (ok) {
       const applied = applyUci(before, uci)
       if (applied) playMoveSound(applied.move)
-      void classifyAfterMove(before, uci)
+      void surfaceRefutation(before, uci)
+      setHintStep(0)
     }
     return ok
   }
 
-  const classifyAfterMove = async (fenBefore: string, uci: string) => {
-    // The controller already classified non-book moves. Here we only surface
-    // the refutation arrow for Mistake/Blunder and record progress for sparring.
+  const maybeFinishTestMode = () => {
+    if (!selection) return
+    const s = store.getState()
+    // Chapter complete when history covers all plies.
+    if (s.history.length >= chapterMoves.length) {
+      const correct = studyMistakesRef.current === 0
+      const fastMs = Date.now() - studyStartedRef.current
+      useProgressStore.getState().ensureCard(selection.chapter.key)
+      useProgressStore.getState().recordRecall(selection.chapter.key, { correct, fastMs })
+      useProgressStore.getState().recordLineAttempt(`${selection.chapter.eco}:${selection.chapter.name}`, correct)
+    }
+  }
+
+  const surfaceRefutation = async (fenBefore: string, uci: string) => {
     const s = store.getState()
     const rec = [...s.history].reverse().find((h) => h.uci === uci && h.by === 'user')
     if (!rec || !rec.classification) return
     if ((rec.classification === 'Mistake' || rec.classification === 'Blunder') && rec.bestUci) {
       s.setHintArrows([rec.bestUci])
-    } else {
+    } else if (rec.classification !== 'Book') {
       s.setHintArrows([])
     }
     if (rec.classification && rec.classification !== 'Book') {
-      useProgressStore.getState().recordLineAttempt(`spar:${positionKey(fenBefore)}`, rec.classification === 'Best' || rec.classification === 'Good')
+      useProgressStore.getState().recordLineAttempt(`bot:${positionKey(fenBefore)}`, rec.classification === 'Best' || rec.classification === 'Good')
     }
-    void fenBefore
   }
 
-  // ----- Lessons -----
-  const startLesson = (entry: OpeningEntry) => {
-    const replay = replaySan(START_FEN, entry.sans)
-    if (!replay) return
-    setLesson({
-      entry,
-      sans: entry.sans,
-      moves: replay.moves,
-      stepIndex: 0,
-      phase: 'learn',
-      mistakes: 0,
-      correct: 0,
-      startedAt: Date.now(),
+  // ----- Study <-> Bot handoff -----
+  const startBotFromStudy = () => {
+    if (!selection) return
+    setModeUi('bot')
+    store.getState().setMode('bot')
+    setHintStep(0)
+    store.getState().reset({ orientation: selection.userColor })
+    adapterRef.current?.onGameReset({
+      userColor: selection.userColor,
+      elo: botElo,
+      style: botStyle,
+      openingEco: selection.chapter.eco,
+      openingName: selection.chapter.name,
+      lineSans: selection.chapter.sans,
+      lineKey: selection.chapter.key,
     })
-    lessonStartedRef.current = Date.now()
-    setModeUi('lessons')
-    // Position the board at the lesson start.
-    store.getState().reset({ orientation: 'w' })
-    showLearnStep(0, entry, replay.moves)
-  }
-
-  const showLearnStep = (index: number, entry = lesson?.entry, moves = lesson?.moves) => {
-    if (!entry || !moves) return
-    const sans = moves.slice(0, index + 1).map((m) => m.san)
-    const replay = replaySan(START_FEN, sans)
-    if (!replay) return
-    const chess = new Chess(START_FEN)
-    for (const san of sans) chess.move(san)
-    const notes = lessonNotesForLine(entry.eco, entry.name, moves)
-    const note = notes[Math.min(index, notes.length - 1)]
-    store.setState({
-      history: replay.moves.map((m, i) => ({
-        fenBefore: replay.fens[i],
-        fenAfter: replay.fens[i + 1],
-        move: m,
-        uci: `${m.from}${m.to}${m.promotion ?? ''}`,
-        by: 'opponent' as const,
-      })),
-      fen: chess.fen(),
-      viewPly: index,
-      lastMove: [moves[index].from, moves[index].to],
-      userToMove: false,
-    })
-    store.getState().setHintArrows(note?.arrows ?? [])
-    store.getState().setHintSquares(note?.squares ?? [])
-  }
-
-  const handleLearnNext = () => {
-    if (!lesson || lesson.phase !== 'learn') return
-    const next = lesson.stepIndex + 1
-    if (next >= lesson.moves.length) {
-      startRecall()
-      return
+    const ok = store.getState().loadLine(selection.chapter.sans)
+    if (ok) {
+      store.setState({ orientation: selection.userColor, userToMove: turnOf(store.getState().fen) === selection.userColor })
+      // If the bot (opponent) is to move first, kick it off.
+      if (turnOf(store.getState().fen) !== selection.userColor) {
+        void kickBotMove()
+      }
     }
-    setLesson({ ...lesson, stepIndex: next })
-    showLearnStep(next, lesson.entry, lesson.moves)
+    playSound('select')
   }
 
-  const startRecall = () => {
-    if (!lesson) return
-    setLesson({ ...lesson, phase: 'practice', stepIndex: 0, mistakes: 0, correct: 0, startedAt: Date.now() })
-    lessonStartedRef.current = Date.now()
-    store.getState().reset({ orientation: 'w' })
+  const kickBotMove = async () => {
+    const s = store.getState()
+    const adapter = s.adapter
+    if (!adapter || s.opponentThinking) return
+    store.setState({ opponentThinking: true })
+    try {
+      const oppUci = await adapter.requestOpponentMove(s.fen)
+      store.setState({ opponentThinking: false })
+      if (oppUci) {
+        const applied = applyUci(s.fen, oppUci)
+        if (applied) {
+          const h = [...store.getState().history, { fenBefore: s.fen, fenAfter: applied.fen, move: applied.move, uci: oppUci, by: 'opponent' as const }]
+          store.setState({
+            history: h,
+            fen: applied.fen,
+            viewPly: h.length - 1,
+            lastMove: [applied.move.from, applied.move.to],
+            userToMove: turnOf(applied.fen) === store.getState().orientation,
+          })
+        }
+      }
+    } catch {
+      store.setState({ opponentThinking: false })
+    }
+  }
+
+  const newBotGame = () => {
+    setHintStep(0)
     store.getState().setHintArrows([])
     store.getState().setHintSquares([])
-  }
-
-  const handleLessonMove = async (uci: string): Promise<boolean> => {
-    if (!lesson || lesson.phase !== 'practice') return false
-    const expected = lesson.moves[lesson.stepIndex]
-    if (!expected) return false
-    const expectedUci = `${expected.from}${expected.to}${expected.promotion ?? ''}`
-    const s = store.getState()
-
-    if (uci !== expectedUci) {
-      setLesson({ ...lesson, mistakes: lesson.mistakes + 1 })
-      playSound('illegal')
-      // Show the correct move briefly, then keep the user there to retry.
-      s.setHintArrows([expectedUci])
-      setTimeout(() => store.getState().setHintArrows([]), 900)
-      return false
+    if (selection) {
+      startBotFromStudy()
+    } else {
+      store.getState().reset({ orientation: store.getState().orientation })
     }
-
-    const applied = applyUci(s.fen, uci)
-    if (!applied) return false
-    const rec: PlyRecord = {
-      fenBefore: s.fen,
-      fenAfter: applied.fen,
-      move: applied.move,
-      uci,
-      by: 'user',
-      classification: 'Book',
-      cpLoss: 0,
-    }
-    const nextStep = lesson.stepIndex + 1
-    const done = nextStep >= lesson.moves.length
-    const nextLesson: LessonState = {
-      ...lesson,
-      stepIndex: nextStep,
-      correct: lesson.correct + 1,
-      phase: done ? 'done' : 'practice',
-    }
-    setLesson(nextLesson)
-    store.setState({
-      history: [...s.history, rec],
-      fen: applied.fen,
-      viewPly: s.history.length,
-      lastMove: [applied.move.from, applied.move.to],
-    })
-    playMoveSound(applied.move)
-
-    // Auto-play the opponent's book reply before the next user move.
-    if (!done) {
-      const reply = lesson.moves[nextStep] // opponent move in the line
-      const replyUci = `${reply.from}${reply.to}${reply.promotion ?? ''}`
-      const rep = applyUci(applied.fen, replyUci)
-      if (rep) {
-        const h = store.getState().history
-        store.setState({
-          history: [...h, { fenBefore: applied.fen, fenAfter: rep.fen, move: rep.move, uci: replyUci, by: 'opponent' }],
-          fen: rep.fen,
-          viewPly: h.length,
-          lastMove: [rep.move.from, rep.move.to],
-        })
-        setLesson({ ...nextLesson, stepIndex: nextStep + 1 })
-        playMoveSound(rep.move)
-      }
-    }
-    return true
-  }
-
-  const gradeLesson = (grade: 'again' | 'hard' | 'good' | 'easy') => {
-    if (!lesson) return
-    const key = positionKey(store.getState().fen)
-    const g = GRADE_MAP[grade]
-    // Record via FSRS keyed at the terminal position of the line.
-    const terminalKey = lesson.entry.key
-    void g
-    useProgressStore.getState().ensureCard(terminalKey)
-    useProgressStore.getState().recordRecall(terminalKey, {
-      correct: grade !== 'again',
-      fastMs: grade === 'easy' ? 2000 : grade === 'hard' ? 20_000 : undefined,
-    })
-    useProgressStore.getState().recordLineAttempt(`${lesson.entry.eco}:${lesson.entry.name}`, grade !== 'again')
-    void key
-    setLesson(null)
-    store.getState().reset({ orientation: 'w' })
-  }
-
-  // ----- Sparring -----
-  const startSparring = () => {
-    const cfg: OpeningEntry | undefined = sparring.opening ?? undefined
-    store.getState().setMode('sparring')
-    store.getState().reset({ orientation: sparring.userColor })
-    adapterRef.current?.onGameReset({
-      userColor: sparring.userColor,
-      elo: sparring.elo,
-      strictness: sparring.strictness,
-      openingEco: cfg?.eco,
-      openingName: cfg?.name,
-    })
-    if (cfg) {
-      const ok = store.getState().loadLine(cfg.sans)
-      if (ok) {
-        // If user is Black, the opening line sets the trap; user plays from the end.
-        store.setState({ orientation: sparring.userColor, userToMove: turnOf(store.getState().fen) === sparring.userColor })
-      }
-    }
-    setModeUi('sparring')
-    playSound('select')
-    void fastMsUnused
   }
 
   // ----- Mode switching -----
   const switchMode = (m: AppMode) => {
     setModeUi(m)
     store.getState().setMode(m)
-    if (m === 'explore') {
-      setLesson(null)
-      store.getState().reset({ orientation: store.getState().orientation })
-    }
-    if (m === 'lessons') {
-      store.getState().reset({ orientation: 'w' })
-    }
-    if (m === 'sparring') {
-      setLesson(null)
-    }
+    setHintStep(0)
   }
 
-  // ----- PGN -----
+  // ----- PGN (settings drawer) -----
   const importPgnFile = async (file: File) => {
     const text = await file.text()
     const parsed = parsePgnText(text)
@@ -446,7 +470,7 @@ export default function App() {
     }
     setRepertoire((r) => [...r, line])
     store.getState().loadLine(parsed.sans)
-    setPgnNotice(`Imported “${line.name}” (${parsed.sans.length} plies) into your repertoire.`)
+    setPgnNotice(`Imported "${line.name}" (${parsed.sans.length} plies) into your repertoire.`)
   }
 
   const exportPgn = () => {
@@ -488,49 +512,57 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paletteOpen])
 
+  // Keep walkthrough hints in sync when stepping in Study (non-test).
+  // IMPORTANT: stepForward/stepBack only move viewPly — the underlying history
+  // must already contain the full chapter for navigation to reach later plies.
+  useEffect(() => {
+    if (mode !== 'study' || !selection || testMode) return
+    if (hintStep > 0) return
+    applyWalkthroughHint(selection, viewPly)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, selection, viewPly, testMode, chapterMoves.length])
+
   const requestPromotion = (info: { from: string; to: string }): Promise<string | null> =>
     new Promise((resolve) => {
       void info
       setPromo({ from: info.from, to: info.to, resolve })
     })
 
-  // ----- Derived board props -----
+  // ----- Derived -----
   const interactive =
-    mode === 'sparring'
+    mode === 'bot'
       ? userToMove && !opponentThinking && viewPly === history.length - 1
-      : mode === 'lessons'
-        ? lesson?.phase === 'practice'
-        : true
+      : true
 
-  const squaresHint = mode === 'lessons' && lesson?.phase === 'learn' ? hintSquares : []
-  const arrowsHint = mode === 'lessons' && lesson?.phase === 'learn' ? hintArrows : mode === 'sparring' ? hintArrows : []
+  const squaresHint = mode === 'study' ? hintSquares : []
+  const arrowsHint = mode === 'study' ? (testMode && hintStep === 0 ? [] : hintArrows) : hintArrows
 
   const refutationArrows = useMemo(() => {
-    if (mode !== 'sparring') return [] as string[]
+    if (mode !== 'bot') return [] as string[]
     const rec = history[viewPly]
     if (!rec || rec.by !== 'user' || !rec.classification) return []
     if (rec.classification === 'Mistake' || rec.classification === 'Blunder') {
-      const best = rec.bestUci
-      return best ? [best] : []
+      return rec.bestUci ? [rec.bestUci] : []
     }
     return []
   }, [mode, history, viewPly])
 
   const currentOpening = dag?.nodeForFen(fen)?.openings[0]
+  const botOpeningLabel = selection
+    ? `${selection.chapter.eco} ${selection.family.name}${selection.chapter.label !== selection.family.name ? ` — ${selection.chapter.label}` : ''} · as ${selection.userColor === 'w' ? 'White' : 'Black'}`
+    : currentOpening
+      ? `${currentOpening.eco} ${currentOpening.name}`
+      : null
 
   return (
     <div className="flex min-h-screen flex-col bg-surface-0 text-ink">
       <header className="flex items-center gap-3 border-b border-line bg-surface-1 px-4 py-2">
         <span className="text-[15px] font-semibold tracking-tight">Fischer</span>
-        <span className="hidden font-mono text-[11px] text-ink-faint sm:inline">
-          {stats.openings.toLocaleString()} openings · Stockfish 19 Lite
-        </span>
         <nav className="ml-auto flex items-center gap-1" aria-label="Primary">
           {(
             [
-              ['explore', 'Explore'],
-              ['lessons', 'Lessons & Review'],
-              ['sparring', 'Sparring'],
+              ['study', 'Study'],
+              ['bot', 'Play Bot'],
             ] as [AppMode, string][]
           ).map(([m, label]) => (
             <button
@@ -538,29 +570,43 @@ export default function App() {
               type="button"
               onClick={() => switchMode(m)}
               aria-current={mode === m ? 'page' : undefined}
-              className={`rounded-md px-2.5 py-1.5 text-[13px] ${mode === m ? 'border border-accent bg-accent/15 font-medium text-ink' : 'border border-transparent text-ink-dim hover:text-ink'}`}
+              className={`rounded-md px-3 py-1.5 text-[13px] ${mode === m ? 'border border-accent bg-accent/15 font-medium text-ink' : 'border border-transparent text-ink-dim hover:text-ink'}`}
             >
               {label}
             </button>
           ))}
-          <button type="button" onClick={() => setPaletteOpen(true)} className="ml-1 rounded-md border border-line px-2.5 py-1.5 font-mono text-[12px] text-ink-dim hover:text-ink">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="ml-1 rounded-md border border-line px-2.5 py-1.5 font-mono text-[12px] text-ink-dim hover:text-ink"
+            aria-label="Search openings (Command K)"
+          >
             ⌘K
           </button>
-          <button type="button" onClick={() => setSettingsOpen(true)} className="rounded-md border border-line px-2.5 py-1.5 text-[13px] text-ink-dim hover:text-ink" aria-label="Open settings">
-            Settings
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="rounded-md border border-line p-1.5 text-ink-dim hover:text-ink"
+            aria-label="Open settings"
+            title="Settings"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
           </button>
         </nav>
       </header>
 
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 lg:flex-row">
-        <section className="flex flex-col items-start gap-3 lg:sticky lg:top-4 lg:self-start" aria-label="Board">
-          <div className="flex items-stretch gap-2">
+      <main className="mx-auto flex w-full max-w-[1500px] flex-1 flex-col gap-4 p-4 lg:flex-row">
+        <section className="flex flex-col items-start gap-3 lg:w-[65%] lg:shrink-0" aria-label="Board">
+          <div className="flex items-stretch gap-2 self-stretch">
             {evalVisible && (
               <div className="flex items-stretch">
                 <EvalBar whiteCp={evalState.whiteCp} orientation={orientation} />
               </div>
             )}
-            <div className="aspect-square w-[min(92vw,560px)] max-w-[560px] overflow-hidden rounded-lg border border-line bg-surface-1">
+            <div className="aspect-square w-full overflow-hidden rounded-lg border border-line bg-surface-1">
               <Board
                 fen={fen}
                 orientation={orientation}
@@ -575,7 +621,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex w-[min(92vw,560px)] max-w-[560px] flex-wrap items-center gap-1.5">
+          <div className="flex w-full flex-wrap items-center gap-1.5">
             <NavBtn label="⏮" title="Start (↑)" onClick={() => store.getState().toStart()} />
             <NavBtn label="◀" title="Back (←)" onClick={() => store.getState().stepBack()} />
             <NavBtn label="▶" title="Forward (→)" onClick={() => store.getState().stepForward()} />
@@ -591,146 +637,124 @@ export default function App() {
               {currentOpening && (
                 <span className="rounded bg-accent px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent-ink">{currentOpening.eco}</span>
               )}
-              <span className="max-w-56 truncate text-[12px] text-ink-dim">{currentOpening?.name ?? (history.length ? '' : 'Starting position')}</span>
+              <span className="max-w-64 truncate text-[12px] text-ink-dim">
+                {selection ? `${selection.family.name} — ${selection.chapter.label}` : currentOpening?.name ?? (history.length ? '' : 'Starting position')}
+              </span>
             </span>
           </div>
 
-          <div className="flex w-[min(92vw,560px)] max-w-[560px] flex-wrap items-center gap-2 text-[12px]">
-            <span className="font-mono text-[11px] text-ink-faint">
-              {history.length ? `${viewPly + 1}/${history.length} · ` : ''}
-              {evalState.busy ? 'thinking…' : evalState.whiteCp !== null ? `eval depth ${evalState.depth}` : evalState.error ? 'engine unavailable' : 'eval —'}
-              {opponentThinking ? ' · opponent thinking' : ''}
-              {statusLine ? ` · ${statusLine}` : ''}
-            </span>
-            <span className="ml-auto flex gap-1.5">
-              <button type="button" onClick={() => fileRef.current?.click()} className="rounded-md border border-line px-2 py-1 text-ink-dim hover:text-ink">
-                Import PGN
-              </button>
-              <button type="button" onClick={exportPgn} className="rounded-md border border-line px-2 py-1 text-ink-dim hover:text-ink">
-                Export PGN
-              </button>
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".pgn,text/plain"
-                className="hidden"
-                aria-hidden
-                tabIndex={-1}
-                onChange={(e) => {
-                  const f = e.target.files?.[0]
-                  if (f) void importPgnFile(f)
-                  e.target.value = ''
-                }}
-              />
-            </span>
-          </div>
-          {pgnNotice && <p className="w-[min(92vw,560px)] max-w-[560px] text-[12px] text-ink-dim">{pgnNotice}</p>}
-
-          <div className="w-[min(92vw,560px)] max-w-[560px] rounded-lg border border-line bg-surface-1">
-            <MoveTree
-              history={history}
-              viewPly={viewPly}
-              onSelect={(ply) => store.getState().goToPly(ply)}
-              onPlayUci={(uci) => void handleBoardMove(uci)}
-            />
-          </div>
         </section>
 
         <section className="min-w-0 flex-1 rounded-lg border border-line bg-surface-1" aria-label={`${mode} panel`}>
-          <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
-            <h2 className="text-sm font-medium">
-              {mode === 'explore' ? 'Explore' : mode === 'lessons' ? 'Lessons & Review' : 'Sparring'}
-            </h2>
-            <span className="ml-auto truncate font-mono text-[11px] text-ink-faint">
-              {mode === 'explore' && currentOpening ? `${currentOpening.eco} · ${currentOpening.name}` : ''}
-              {mode === 'sparring' && sparring.opening ? `${sparring.opening.eco} · ${sparring.opening.name}` : ''}
-            </span>
-          </div>
-          <div className="h-[calc(100vh-240px)] min-h-[420px]">
-            <Suspense fallback={<p className="px-4 py-6 text-sm text-ink-dim">Loading view…</p>}>
-            {mode === 'explore' && (dag ? (
-              <ExploreView
-                dag={dag}
-                fen={fen}
-                viewPly={viewPly}
-                historySans={history.map((h) => h.move.san)}
-                onLoadLine={(sans, eco, name) => {
-                  const ok = store.getState().loadLine(sans)
-                  if (ok) setPgnNotice(eco && name ? `${eco} ${name} loaded.` : null)
-                }}
-                onPlayUci={(uci) => void handleBoardMove(uci)}
-                onExportCurrent={exportPgn}
-              />
-            ) : (
-              <p className="px-4 py-6 text-sm text-ink-dim">Loading opening book…</p>
-            ))}
-            {mode === 'lessons' && (dag ? (
-              <LessonsView
-                dag={dag}
-                onStartLesson={startLesson}
-                lesson={
-                  lesson
-                    ? { entry: lesson.entry, sans: lesson.sans, moves: lesson.moves, stepIndex: lesson.stepIndex, phase: lesson.phase, mistakes: lesson.mistakes, correct: lesson.correct }
-                    : null
-                }
-                onLearnStep={(ply) => showLearnStep(ply)}
-                onExitLesson={() => {
-                  setLesson(null)
-                  store.getState().reset({ orientation: 'w' })
-                }}
-                onUserLessonMove={handleLessonMove}
-                onGrade={gradeLesson}
-                onLearnNext={handleLearnNext}
-                onStartRecall={startRecall}
-                userColor="w"
-              />
-            ) : (
-              <p className="px-4 py-6 text-sm text-ink-dim">Loading opening book…</p>
-            ))}
-            {mode === 'sparring' && (dag ? (
-              <SparringView
-                dag={dag}
-                config={sparring}
-                onConfigChange={setSparring}
-                onStart={startSparring}
-                history={history}
-                viewPly={viewPly}
-                firstMistakePly={firstMistakePly}
-                bookEndFen={bookEndFen}
-                onRetryFromMistake={() => store.getState().retryFromMistake()}
-                onResetToBookEnd={() => store.getState().resetToBookEnd()}
-                onNewGame={() => {
-                  store.getState().reset({ orientation: sparring.userColor })
-                  adapterRef.current?.onGameReset({
-                    userColor: sparring.userColor,
-                    elo: sparring.elo,
-                    strictness: sparring.strictness,
-                    openingEco: sparring.opening?.eco,
-                    openingName: sparring.opening?.name,
-                  })
-                }}
-                statusLine={statusLine}
-                thinking={opponentThinking}
-              />
-            ) : (
-              <p className="px-4 py-6 text-sm text-ink-dim">Loading opening book…</p>
-            ))}
+          <div className="flex h-[calc(100vh-140px)] min-h-[480px] flex-col">
+            <Suspense fallback={<p className="px-4 py-6 text-sm text-ink-dim">Loading…</p>}>
+              {mode === 'study' &&
+                (dag ? (
+                  <StudyView
+                    dag={dag}
+                    selection={selection}
+                    onSelect={selectStudy}
+                    onBackToPicker={() => {
+                      setSelection(null)
+                      store.getState().reset({ orientation: 'w' })
+                    }}
+                    viewPly={viewPly}
+                    chapterMoves={chapterMoves}
+                    onPracticeBot={startBotFromStudy}
+                    testMode={testMode}
+                    onToggleTestMode={(v) => {
+                      setTestMode(v)
+                      setHintStep(0)
+                      if (v && selection) {
+                        studyStartedRef.current = Date.now()
+                        studyMistakesRef.current = 0
+                        loadChapterAt(selection, -1)
+                        store.getState().setHintArrows([])
+                        store.getState().setHintSquares([])
+                      } else if (selection) {
+                        loadChapterAt(selection, viewPly)
+                      }
+                    }}
+                    hintStep={hintStep}
+                    onHint={advanceHint}
+                    reviewDue={reviewDueCount}
+                    onReviewDue={() => {
+                      const due = dueCards(cards)
+                      const first = due[0]
+                      if (!first || !dag) return
+                      const fam = dag.familyForKey(first.key)
+                      const ch = fam?.chapters.find((c) => c.key === first.key) ?? fam?.chapters[0]
+                      if (fam && ch) selectStudy({ family: fam, chapter: ch, userColor: 'w' })
+                    }}
+                  />
+                ) : (
+                  <p className="px-4 py-6 text-sm text-ink-dim">Loading opening book…</p>
+                ))}
+              {mode === 'bot' &&
+                (dag ? (
+                  <>
+                    <BotView
+                      config={{ openingLabel: botOpeningLabel, elo: botElo, style: botStyle }}
+                      onEloChange={setBotElo}
+                      onStyleChange={setBotStyle}
+                      onHint={advanceHintBot}
+                      hintStep={hintStep}
+                      onUndo={() => store.getState().undoLastPair()}
+                      canUndo={history.length > 0}
+                      onNewGame={newBotGame}
+                      history={history}
+                      thinking={opponentThinking}
+                      statusLine={statusLine}
+                      userToMove={userToMove}
+                    />
+                    <div className="border-t border-line">
+                      <MoveTree history={history} viewPly={viewPly} onSelect={(ply) => store.getState().goToPly(ply)} onPlayUci={(uci) => void handleBoardMove(uci)} />
+                    </div>
+                  </>
+                ) : (
+                  <p className="px-4 py-6 text-sm text-ink-dim">Loading opening book…</p>
+                ))}
             </Suspense>
+
+            {mode === 'study' && (
+              <div className="hidden border-t border-line lg:block">
+                <MoveTree history={history} viewPly={viewPly} onSelect={(ply) => store.getState().goToPly(ply)} onPlayUci={(uci) => void handleBoardMove(uci)} />
+                {pgnNotice && <p className="border-t border-line px-3 py-1.5 text-[11px] text-ink-dim">{pgnNotice}</p>}
+              </div>
+            )}
           </div>
         </section>
       </main>
 
-      <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onImportPgn={() => fileRef.current?.click()}
+        onExportPgn={exportPgn}
+        pgnNotice={pgnNotice}
+      />
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".pgn,text/plain"
+        className="hidden"
+        aria-hidden
+        tabIndex={-1}
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f) void importPgnFile(f)
+          e.target.value = ''
+        }}
+      />
       <SearchPalette
         open={paletteOpen}
+        families={dag?.families ?? []}
         entries={dag?.entries ?? []}
         onClose={() => setPaletteOpen(false)}
-        onPick={(entry) => {
-          if (mode === 'lessons') startLesson(entry)
-          else {
-            store.getState().loadLine(entry.sans)
-            setModeUi(mode)
-          }
+        onPick={(family, chapter) => {
+          selectStudy({ family, chapter, userColor: 'w' })
+          setModeUi('study')
+          store.getState().setMode('study')
         }}
       />
       <PromotionPicker
@@ -756,5 +780,4 @@ function NavBtn({ label, title, onClick }: { label: string; title: string; onCli
   )
 }
 
-const fastMsUnused = 0
-export { classifyMove, toWhitePerspective, START_FEN }
+export type { FamilyChapter }

@@ -20,8 +20,12 @@ export interface OpponentConfig {
   userColor: 'w' | 'b'
   /** Target bot Elo 100..3000 (50 steps). */
   elo: number
-  /** Book strictness. */
-  strictness: 'strict' | 'weighted' | 'deviation'
+  /** Opponent style: exact studied line vs realistic sidelines. */
+  style: 'exact' | 'sidelines'
+  /** Exact chapter line (required for 'exact'). */
+  lineSans?: string[]
+  /** Shortest line key for 'exact' matching. */
+  lineKey?: string
   /** Opening to stay in, by ECO/name lookup (optional). */
   openingEco?: string
   openingName?: string

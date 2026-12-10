@@ -8,7 +8,7 @@ import { classifyMove, toWhitePerspective, type MoveClass } from '../lib/classif
 import { pickEngineMove } from '../lib/eloOpener'
 import type { OpponentAdapter, OpponentConfig } from './adapter'
 
-export type AppMode = 'explore' | 'lessons' | 'sparring'
+export type AppMode = 'study' | 'bot'
 
 export interface PlyRecord {
   fenBefore: string
@@ -81,6 +81,8 @@ interface GameActions {
   setHintSquares(squares: string[]): void
   setStatusLine(line: string | null): void
   setOrientation(o: 'w' | 'b'): void
+  /** Undo the last user+opponent pair (Bot practice). */
+  undoLastPair(): void
   /** Undo to the retry point: the first Mistake/Blunder position, before that move. */
   retryFromMistake(): void
   /** Reset to the position where the book phase ended. */
@@ -94,7 +96,7 @@ const initialEval: EvalState = { whiteCp: null, depth: 0, pv: [], busy: false, e
 
 export function createGameStore(dag: () => Dag) {
   const store = createStore<GameStore>()((set, get) => ({
-    mode: 'explore',
+    mode: 'study',
     history: [],
     viewPly: -1,
     fen: START_FEN,
@@ -140,7 +142,7 @@ export function createGameStore(dag: () => Dag) {
         mode: opts?.mode ?? get().mode,
         orientation,
       })
-      get().adapter?.onGameReset(get().opponentConfig ?? { userColor: orientation, elo: 1500, strictness: 'strict' })
+      get().adapter?.onGameReset(get().opponentConfig ?? { userColor: orientation, elo: 1500, style: 'exact' })
       void get().evaluateCurrent()
     },
 
@@ -335,6 +337,31 @@ export function createGameStore(dag: () => Dag) {
     },
     setOrientation(o) {
       set({ orientation: o })
+    },
+
+    undoLastPair() {
+      const s = get()
+      if (s.opponentThinking) return
+      const pop = (h: PlyRecord[]) => {
+        const r = h.slice()
+        // Drop trailing opponent ply, then the user ply before it.
+        if (r.length && r[r.length - 1].by === 'opponent') r.pop()
+        if (r.length && r[r.length - 1].by === 'user') r.pop()
+        return r
+      }
+      const history = pop(s.history)
+      const fen = history.length ? history[history.length - 1].fenAfter : (s.history[0]?.fenBefore ?? START_FEN)
+      const mateIdx = history.findIndex((h) => h.classification === 'Mistake' || h.classification === 'Blunder')
+      set({
+        history,
+        fen,
+        viewPly: history.length - 1,
+        lastMove: history.length ? [history[history.length - 1].move.from, history[history.length - 1].move.to] : null,
+        userToMove: turnOf(fen) === s.orientation && !s.opponentThinking,
+        firstMistakePly: mateIdx >= 0 ? mateIdx : null,
+        hintArrows: [],
+        hintSquares: [],
+      })
     },
 
     retryFromMistake() {

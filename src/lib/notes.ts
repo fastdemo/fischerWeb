@@ -162,3 +162,24 @@ export function lessonNotesForLine(eco: string, name: string, moves: Move[]): Le
     }
   })
 }
+
+
+/** Plain-English explanation of why a move is played in a study line. */
+export function noteForMove(family: string, eco: string, move: Move): string {
+  const override = OVERRIDES[eco?.toUpperCase()] ?? (eco ? OVERRIDES[` ${eco}`] : undefined)
+  const why = describeMove(move)
+  const fam = family || 'this opening'
+  if (override && move.piece === 'p') {
+    return `${override.body} This move (${move.san}) ${why}.`
+  }
+  return `In the ${fam}, ${move.san} ${why}. ${threatFor(move)}`
+}
+
+function threatFor(m: Move): string {
+  if (m.isCapture()) return 'It resolves the tension and improves your piece activity.'
+  if (m.san.includes('O-O')) return 'King safety comes first — then central play.'
+  if (m.piece === 'p' && ['d4','d5','e4','e5','c4','c5','f4','f5'].includes(m.to)) return 'It contests the centre before the opponent consolidates.'
+  if (m.piece === 'n') return 'It attacks central squares with tempo.'
+  if (m.piece === 'b') return 'It eyes long diagonals and weak squares.'
+  return 'It develops with tempo and keeps options open.'
+}

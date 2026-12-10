@@ -83,7 +83,7 @@ async function main() {
     const term = ensureNode(termKey, chess.fen())
     term.openings.push({ eco: row.eco, name: row.name })
     if (!term.eco) { term.eco = row.eco; term.name = row.name }
-    entries.push({ eco: row.eco, name: row.name, key: termKey, pgn: row.pgn })
+    entries.push({ eco: row.eco, name: row.name, key: termKey, pgn: row.pgn, sans })
     const prev = shortest.get(termKey)
     if (!prev || sans.length < prev.length) shortest.set(termKey, sans)
     // weight: every node on the line gets +1 (opening passes through)
@@ -103,16 +103,97 @@ async function main() {
     node.fen = `${parts[0]} ${parts[1] ?? 'w'} ${parts[2] ?? '-'} ${parts[3] ?? '-'} 0 1`
   }
 
+  // ---- Family grouping (root name before ':'), color heuristic ----
+  const OVERRIDES = {
+    'Amar Opening': 'w', 'Anderssen Opening': 'w', 'Polish Opening': 'w',
+    'Grob Opening': 'w', 'Barnes Opening': 'w', 'Van Geet Opening': 'w',
+    'English Opening': 'w', 'Reti Opening': 'w', 'Bird Opening': 'w',
+    'Larsen Opening': 'w', 'King\'s Pawn Game': 'w', 'Queen\'s Pawn Game': 'w',
+    'Hungarian Opening': 'w', 'Zukertort Opening': 'w', 'Dunst Opening': 'w',
+    'Mieses Opening': 'w', 'Trompowsky Attack': 'w', 'London System': 'w',
+    'Colle System': 'w', 'Stonewall Attack': 'w', 'Barry Attack': 'w',
+    'Blackmar-Diemer Gambit': 'w',
+    'Sicilian Defense': 'b', 'Caro-Kann Defense': 'b', 'French Defense': 'b',
+    'Scandinavian Defense': 'b', 'Pirc Defense': 'b', 'Modern Defense': 'b',
+    'Alekhine Defense': 'b', 'Petrov\'s Defense': 'b', 'Philidor Defense': 'b',
+    'Dutch Defense': 'b', 'Benoni Defense': 'b', 'Budapest Gambit': 'b',
+    'King\'s Indian Defense': 'b', 'Grünfeld Defense': 'b', 'Nimzo-Indian Defense': 'b',
+    'Queen\'s Indian Defense': 'b', 'Bogo-Indian Defense': 'b', 'Catalan Opening': 'w',
+    'Queen\'s Gambit Declined': 'both', 'Queen\'s Gambit Accepted': 'both',
+    'Semi-Slav Defense': 'both', 'Slav Defense': 'both', 'Tarrasch Defense': 'both',
+    'Albin Countergambit': 'both', 'Chigorin Defense': 'both',
+    'Ruy Lopez': 'both', 'Italian Game': 'both', 'Spanish Game': 'both',
+    'Vienna Game': 'both', 'Scotch Game': 'both', 'Four Knights Game': 'both',
+    'King\'s Gambit': 'both', 'King\'s Gambit Accepted': 'both',
+    'Evans Gambit': 'both', 'Two Knights Defense': 'both',
+    'Sicilian Defense: Alapin': 'b',
+  }
+  const defaultSide = (eco, name) => {
+    if (OVERRIDES[name] || OVERRIDES[name.split(':')[0].trim()]) return OVERRIDES[name] || OVERRIDES[name.split(':')[0].trim()]
+    const vol = eco[0]
+    if (vol === 'A') return eco >= 'A40' ? 'both' : 'w'
+    if (vol === 'B') return 'b'
+    if (vol === 'C') return eco >= 'C40' ? 'both' : 'b'
+    if (vol === 'D') return 'both'
+    if (vol === 'E') return eco <= 'E59' ? 'both' : 'b'
+    return 'both'
+  }
+  const famMap = new Map()
+  for (const e of entries) {
+    const fam = e.name.split(':')[0].trim()
+    if (!famMap.has(fam)) famMap.set(fam, { name: fam, side: 'w', ecos: new Set(), variations: [] })
+    const f = famMap.get(fam)
+    f.ecos.add(e.eco)
+    const side = defaultSide(e.eco, e.name)
+    // Strong signals (w/b) win; 'both' only when a strong signal exists on each side
+    // or no strong signal exists at all.
+    f.strong = f.strong || new Set()
+    if (side === 'w') f.strong.add('w')
+    if (side === 'b') f.strong.add('b')
+    f.side = f.strong.size === 1 ? [...f.strong][0] : 'both'
+    f.variations.push(e)
+  }
+  const families = [...famMap.values()].map((f) => {
+    const vars = f.variations
+    // Shortest lines first, but always include the canonical main lines:
+    // keep the first chapter of each ECO volume (B20/B22/.../B90) so famous
+    // variations (Najdorf B90, Dragon B70) are never crowded out by 2-move stubs.
+    vars.sort((a, b) => a.sans?.length - b.sans?.length || a.eco.localeCompare(b.eco))
+    // Pick by ECO bucket so each distinct ECO keeps its shortest line first,
+    // then fill remaining by overall frequency proxy (shortest lines).
+    const buckets = new Map()
+    for (const v of vars) {
+      if (!buckets.has(v.eco)) buckets.set(v.eco, [])
+      buckets.get(v.eco).push(v)
+    }
+    const picked = [...buckets.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, arr]) => arr[0])
+    const rest = vars.filter((v) => !picked.includes(v))
+    const ordered = [...picked, ...rest]
+    const seen = new Set()
+    const chapters = []
+    for (const v of ordered) {
+      const label = v.name.includes(':') ? v.name.split(':').slice(1).join(':').trim() : v.name
+      const key = label.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      chapters.push({ eco: v.eco, name: v.name, label, key: v.key, pgn: v.pgn, sans: v.sans })
+      if (chapters.length >= 96) break
+    }
+    const ecos = [...f.ecos].sort()
+    return { name: f.name, side: f.side, ecoMin: ecos[0], ecoMax: ecos[ecos.length-1], chapters }
+  }).sort((a, b) => a.name.localeCompare(b.name))
+
   const data = {
-    version: 1,
+    version: 2,
     source: `lichess-org/chess-openings@${SOURCE_COMMIT.slice(0, 12)} (CC0)`,
     nodes: Object.fromEntries(nodes),
     entries,
+    families,
     shortest: Object.fromEntries(shortest),
   }
   mkdirSync(join(ROOT, 'src/data'), { recursive: true })
   writeFileSync(join(ROOT, 'src/data/openings.json'), JSON.stringify(data))
-  console.log(`DAG: ${nodes.size} nodes, ${entries.length} openings, ${skipped} skipped`)
+  console.log(`DAG: ${nodes.size} nodes, ${entries.length} openings, ${families.length} families, ${skipped} skipped`)
 }
 
 main().catch((e) => { console.error(e); process.exit(1) })
