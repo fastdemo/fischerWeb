@@ -1,0 +1,136 @@
+@import "tailwindcss";
+@import "@fontsource/space-grotesk/400.css";
+@import "@fontsource/space-grotesk/500.css";
+@import "@fontsource/space-grotesk/600.css";
+@import "@fontsource/space-grotesk/700.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/700.css";
+@import "@lichess-org/chessground/assets/chessground.base.css";
+@import "./pieces-cburnett.css";
+@import "./pieces-merida.css";
+
+@theme {
+  --font-sans: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-surface-0: #121316;
+  --color-surface-1: #1a1c20;
+  --color-surface-2: #23262c;
+  --color-line: #2e323a;
+  --color-accent: #fbacbf;
+  --color-accent-ink: #2b1219;
+  --color-ink: #f2f3f5;
+  --color-ink-dim: #9aa1ad;
+  --color-ink-faint: #6b7280;
+}
+
+html,
+body {
+  background: #121316;
+  color: #f2f3f5;
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Chessground board skin — driven by settings (see src/lib/boardThemes.ts) */
+.cg-wrap {
+  --cg-board-light: #ececd2;
+  --cg-board-dark: #8ca2ad;
+  --cg-last-move: rgba(251, 172, 191, 0.34);
+  --cg-highlight: rgba(251, 172, 191, 0.55);
+  --cg-coord-light: rgba(20, 24, 28, 0.85);
+  --cg-coord-dark: rgba(20, 24, 28, 0.85);
+  width: 100%;
+  height: 100%;
+}
+
+.cg-wrap cg-board {
+  background-color: var(--cg-board-dark);
+  background-image: repeating-conic-gradient(var(--cg-board-light) 0% 25%, transparent 0% 50%);
+  background-size: 25% 25%;
+}
+
+.cg-wrap square.last-move {
+  background-color: var(--cg-last-move);
+}
+
+.cg-wrap square.selected {
+  background-color: var(--cg-highlight);
+}
+
+.cg-wrap square.move-dest {
+  background: radial-gradient(rgba(20, 85, 30, 0.5) 22%, #208530 0, rgba(0, 0, 0, 0.3) 0, rgba(0, 0, 0, 0) 0);
+}
+
+.cg-wrap square.premove-dest {
+  background: radial-gradient(rgba(20, 30, 85, 0.5) 22%, #203085 0, rgba(0, 0, 0, 0.3) 0, rgba(0, 0, 0, 0) 0);
+}
+
+.cg-wrap square.oc.move-dest {
+  background: radial-gradient(transparent 0%, transparent 80%, rgba(20, 85, 0, 0.3) 80%);
+}
+
+.cg-wrap square.oc.premove-dest {
+  background: radial-gradient(transparent 0%, transparent 80%, rgba(20, 30, 85, 0.2) 80%);
+}
+
+.cg-wrap square.move-dest:hover,
+.cg-wrap square.move-dest.hover {
+  background: rgba(20, 85, 30, 0.3);
+}
+
+.cg-wrap square.premove-dest:hover,
+.cg-wrap square.premove-dest.hover {
+  background: rgba(20, 30, 85, 0.2);
+}
+
+.cg-wrap square.check {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(255, 0, 0, 1) 0%,
+    rgba(231, 0, 0, 1) 25%,
+    rgba(169, 0, 0, 0) 89%,
+    rgba(158, 0, 0, 0) 100%
+  );
+}
+
+.cg-wrap square.current-premove {
+  background-color: rgba(20, 30, 85, 0.5);
+}
+
+.cg-wrap coords.ranks coord,
+.cg-wrap coords.files coord {
+  color: var(--coord-color, #9aa1ad);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  text-shadow: none;
+}
+
+.cg-wrap piece {
+  will-change: transform;
+}
+
+/* Thin scrollbars for tree panels */
+.fischer-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #2e323a transparent;
+}
+
+.fischer-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.fischer-scroll::-webkit-scrollbar-thumb {
+  background: #2e323a;
+  border-radius: 8px;
+}
+
+.fischer-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}

@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Fischer is a fully static SPA: no Worker code, no COOP/COEP needed
+  // (Stockfish 19 Lite single-threaded runs in a plain Web Worker).
+  "name": "fischer",
+  "compatibility_date": "2026-09-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}
